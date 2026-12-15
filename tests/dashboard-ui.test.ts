@@ -24,6 +24,40 @@ function extractEscapeHtml(): (value: unknown) => string {
   return factory() as (value: unknown) => string;
 }
 
+/**
+ * Extract renderLogs() with escapeHtml() and a minimal mock document.getElementById.
+ */
+function extractRenderLogs(): {
+  renderLogs: (logs: unknown) => void;
+  el: { innerHTML: string; scrollTop: number; scrollHeight: number };
+} {
+  const escapeMatch = script.match(
+    /function escapeHtml\(unsafe\)\s*\{[\s\S]*?\n\s*\}/
+  );
+  const renderMatch = script.match(
+    /function renderLogs\(logs\)\s*\{[\s\S]*?\n\}/
+  );
+
+  if (!escapeMatch) {
+    throw new Error("escapeHtml() not found in dashboard script");
+  }
+  if (!renderMatch) {
+    throw new Error("renderLogs() not found in dashboard script");
+  }
+
+  const el = { innerHTML: "", scrollTop: 0, scrollHeight: 100 };
+  const mockDocument = {
+    getElementById: (id: string) => (id === "log-output" ? el : null),
+  };
+
+  const factory = new Function(
+    "document",
+    `${escapeMatch[0]};\n${renderMatch[0]};\nreturn renderLogs;`
+  );
+  const renderLogs = factory(mockDocument) as (logs: unknown) => void;
+  return { renderLogs, el };
+}
+
 describe("Dashboard XSS protection", () => {
   test("includes escapeHtml helper", () => {
     expect(script).toContain("function escapeHtml(unsafe)");
@@ -108,5 +142,103 @@ describe("Dashboard XSS protection", () => {
     // The old buggy version used:
     // .split('n')
     expect(script).not.toContain(".split('n')");
+  });
+});
+
+describe("Dashboard log rendering", () => {
+  test("renders LogItem with level 'out' including timestamp and message", () => {
+    const { renderLogs, el } = extractRenderLogs();
+
+    renderLogs([
+      {
+        name: "syncid",
+        id: 0,
+        ts: "2026-12-15T08:16:15.131Z",
+        msg: "[appstart] Listening on 3000",
+        level: "out",
+      },
+    ]);
+
+    expect(el.innerHTML).not.toBe("");
+    expect(el.innerHTML).toContain("2026-12-15T08:16:15.131Z");
+    expect(el.innerHTML).toContain("[appstart] Listening on 3000");
+  });
+
+  test("renders LogItem with level 'err' wrapped in span.err", () => {
+    const { renderLogs, el } = extractRenderLogs();
+
+    renderLogs([
+      {
+        name: "syncid",
+        id: 0,
+        ts: "2026-12-15T08:16:16.000Z",
+        msg: "boom\ntrace",
+        level: "err",
+      },
+    ]);
+
+    expect(el.innerHTML).toContain('<span class="err">');
+    expect(el.innerHTML).toContain("boom");
+    expect(el.innerHTML).toContain('<span class="err">trace</span>');
+  });
+
+  test("escapes XSS payloads in msg and ts", () => {
+    const { renderLogs, el } = extractRenderLogs();
+
+    renderLogs([
+      {
+        name: "syncid",
+        id: 0,
+        ts: "<img src=x onerror=alert(1)>",
+        msg: '<script>alert("xss")</script>',
+        level: "out",
+      },
+      {
+        name: "syncid",
+        id: 0,
+        ts: '"><svg onload=alert(1)>',
+        msg: "<b onclick=alert(2)>err</b>",
+        level: "err",
+      },
+    ]);
+
+    expect(el.innerHTML).not.toContain("<img ");
+    expect(el.innerHTML).not.toContain("<script>");
+    expect(el.innerHTML).not.toContain("<svg ");
+    expect(el.innerHTML).not.toContain("<b ");
+    expect(el.innerHTML).toContain("&lt;img src=x onerror=alert(1)&gt;");
+    expect(el.innerHTML).toContain(
+      "&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;"
+    );
+    expect(el.innerHTML).toContain("&quot;&gt;&lt;svg onload=alert(1)&gt;");
+    expect(el.innerHTML).toContain("&lt;b onclick=alert(2)&gt;err&lt;/b&gt;");
+  });
+
+  test("renders empty state for empty array", () => {
+    const { renderLogs, el } = extractRenderLogs();
+
+    renderLogs([]);
+
+    expect(el.innerHTML).toBe(
+      '<div class="empty-state">No logs available</div>'
+    );
+  });
+
+  test("still renders legacy { out, err } log objects", () => {
+    const { renderLogs, el } = extractRenderLogs();
+
+    renderLogs([
+      {
+        out: "[2026-12-15T08:00:00.000Z] started\nready",
+        err: "warn\nfatal",
+      },
+    ]);
+
+    expect(el.innerHTML).toContain(
+      '<span class="timestamp">[2026-12-15T08:00:00.000Z]</span> started'
+    );
+    expect(el.innerHTML).toContain("ready");
+    expect(el.innerHTML).toContain('<span class="err">warn</span>');
+    expect(el.innerHTML).toContain('<span class="err">fatal</span>');
   });
 });

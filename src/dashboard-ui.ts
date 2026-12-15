@@ -258,6 +258,14 @@ function renderLogs(logs) {
   const el = document.getElementById('log-output');
   let html = '';
   for (const log of logs) {
+    if (log.msg !== undefined && log.msg !== null) {
+      const tsPrefix = log.ts ? '<span class="timestamp">[' + escapeHtml(log.ts) + ']</span> ' : '';
+      html += String(log.msg).split('\\n').map((line, i) => {
+        const safeLine = escapeHtml(line);
+        const prefix = i === 0 ? tsPrefix : '';
+        return log.level === 'err' ? prefix + '<span class="err">' + safeLine + '</span>' : prefix + safeLine;
+      }).join('\\n') + '\\n';
+    }
     if (log.out) html += log.out.split('\\n').map(line => {
       const safeLine = escapeHtml(line);
       const m = safeLine.match(/^\\[([^\\]]+)\\]/);
